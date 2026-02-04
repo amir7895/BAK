@@ -68,12 +68,12 @@ const enforceBranchAccess = (resolver) => {
         return;
       }
 
-      // ADMIN: allow access to any requested branch; other roles locked to their branch
-      if (role === 'ADMIN') {
+      // ADMIN & CUSTOMER: allow access to requested branch (customers are filtered by userId at query level)
+      if (role === 'ADMIN' || role === 'CUSTOMER') {
         return next();
       }
 
-      // Resolve effective branch for non-admins (locked to their assigned branch)
+      // Resolve effective branch for staff roles (locked to their assigned branch)
       const userBranchId = req.user?.branchId;
 
       const resolved = typeof resolver === 'function' ? await resolver(req) : resolver;

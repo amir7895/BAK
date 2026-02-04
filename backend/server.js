@@ -59,15 +59,21 @@ const attachActiveBranch = async (req, res, next) => {
   }
 };
 
-// Helper to resolve effective branchId: ADMIN can switch (use query/header/activeBranchId), non-admins locked to user.branchId
+// Helper to resolve effective branchId: ADMIN can switch; STAFF/MANAGER/CHEF locked to user.branchId; CUSTOMER can choose
 const resolveBranchId = (req, candidate) => {
   const role = (req.user?.role || '').toUpperCase();
-  
-  // Non-admin: always locked to their assigned branch
-  if (role !== 'ADMIN') {
+
+  // Staff roles: always locked to their assigned branch
+  if (['STAFF', 'MANAGER', 'CHEF'].includes(role)) {
     return req.user?.branchId != null ? parseInt(req.user.branchId) : null;
   }
-  
+
+  // CUSTOMER: can choose via candidate (query/param), activeBranchId, or user.branchId fallback
+  if (role === 'CUSTOMER') {
+    const chosen = candidate ?? req.activeBranchId ?? req.user?.branchId ?? null;
+    return chosen != null ? parseInt(chosen) : null;
+  }
+
   // ADMIN: can switch via candidate (query/param), activeBranchId, or user.branchId
   const chosen = candidate ?? req.activeBranchId ?? req.user?.branchId ?? null;
   return chosen != null ? parseInt(chosen) : null;
@@ -118,14 +124,20 @@ app.post(
   '/api/orders/create',
   authenticateToken,
   attachActiveBranch,
-  attachActiveBranch,
   requireRoles(['ADMIN', 'MANAGER', 'CHEF', 'STAFF', 'CUSTOMER']),
   enforceBranchAccess((req) => resolveBranchId(req, req.body.branchId)),
   async (req, res) => {
     try {
       const { items, total } = req.body;
-      if (!branchId) return res.status(400).json({ message: 'branchId is required' });
-      const branchId = resolveBranchId(req, req.body.branchId);
+      const role = (req.user?.role || '').toUpperCase();
+      let branchId = null;
+      if (role === 'CUSTOMER') {
+        branchId = req.body?.branchId != null ? parseInt(req.body.branchId) : null;
+      } else if (['STAFF', 'MANAGER', 'CHEF'].includes(role)) {
+        branchId = req.user?.branchId != null ? parseInt(req.user.branchId) : null;
+      } else {
+        branchId = resolveBranchId(req, req.body.branchId);
+      }
       if (!branchId) return res.status(400).json({ message: 'branchId is required' });
 
       const result = await prisma.$transaction(async (prismaTx) => {
@@ -146,14 +158,28 @@ app.post(
           include: { items: true }
         });
 
-        // Update inventory for the same branch
+        // Update inventory for the same branch (best-effort)
         for (const item of items) {
           const inventoryItem = await prismaTx.inventoryItem.findFirst({
             where: { menuItemId: item.menuItemId, branchId }
           });
 
-          if (!inventoryItem || inventoryItem.quantity < item.quantity) {
-            throw new Error(`Insufficient inventory for item ${item.menuItemId}`);
+          if (!inventoryItem) {
+            console.warn('Inventory item missing for branch; skipping decrement', {
+              branchId,
+              menuItemId: item.menuItemId
+            });
+            continue;
+          }
+
+          if (inventoryItem.quantity < item.quantity) {
+            console.warn('Insufficient inventory for item; skipping decrement', {
+              branchId,
+              menuItemId: item.menuItemId,
+              requested: item.quantity,
+              available: inventoryItem.quantity
+            });
+            continue;
           }
 
           await prismaTx.inventoryItem.update({
@@ -456,6 +482,10 @@ app.post(
       const { date, time, guests, notes } = req.body;
       const branchId = resolveBranchId(req, req.body.branchId);
       if (!branchId) return res.status(400).json({ message: 'branchId is required' });
+      const guestsCount = Number(guests);
+      if (!Number.isInteger(guestsCount) || guestsCount <= 0) {
+        return res.status(400).json({ message: 'guests must be a positive integer' });
+      }
 
       const reservation = await prisma.reservation.create({
         data: {
@@ -463,7 +493,7 @@ app.post(
           branchId,
           date: new Date(date),
           time,
-          guests,
+          guests: guestsCount,
           notes
         }
       });
@@ -828,7 +858,7 @@ app.get(
 app.get(
   '/api/branches',
   authenticateToken,
-  requireRoles(['ADMIN', 'MANAGER', 'CHEF', 'STAFF']),
+  requireRoles(['ADMIN', 'MANAGER', 'CHEF', 'STAFF', 'CUSTOMER']),
   async (req, res) => {
     try {
       const role = (req.user.role || '').toUpperCase();
@@ -837,7 +867,7 @@ app.get(
       // CRITICAL: Branch selector data
       // - ADMIN: returns ALL branches
       // - Non-admin: returns only user's branch
-      const where = role === 'ADMIN' ? {} : { id: userBranchId };
+      const where = (role === 'ADMIN' || role === 'CUSTOMER') ? {} : { id: userBranchId };
 
       const branches = await prisma.branch.findMany({
         where,
@@ -867,34 +897,6 @@ app.get(
   }
 );
 
-// Multi-Branch Enhancement: Seed sample branches (ADMIN only, idempotent)
-app.post('/api/branches/seed-sample', authenticateToken, async (req, res) => {
-  try {
-    if (req.user.role !== 'ADMIN') {
-      return res.status(403).json({ message: 'Unauthorized' });
-    }
-    const samples = [
-      { name: 'Steakz London', city: 'London', country: 'UK', timezone: 'Europe/London', address: '10 Downing St', postalCode: 'SW1A 2AA', phone: '+44 20 7946 0000', email: 'london@steakz.example', latitude: 51.5034, longitude: -0.1276, openingTime: '09:00', closingTime: '22:00' },
-      { name: 'Steakz Paris', city: 'Paris', country: 'France', timezone: 'Europe/Paris', address: '5 Avenue Anatole France', postalCode: '75007', phone: '+33 1 2345 6789', email: 'paris@steakz.example', latitude: 48.8584, longitude: 2.2945, openingTime: '09:00', closingTime: '22:00' },
-      { name: 'Steakz Madrid', city: 'Madrid', country: 'Spain', timezone: 'Europe/Madrid', address: 'Plaza Mayor', postalCode: '28012', phone: '+34 91 123 4567', email: 'madrid@steakz.example', latitude: 40.4168, longitude: -3.7038, openingTime: '09:00', closingTime: '22:00' }
-    ];
-    const results = [];
-    for (const s of samples) {
-      const existing = await prisma.branch.findFirst({ where: { name: s.name, city: s.city } });
-      if (existing) {
-        results.push({ name: s.name, status: 'skipped', id: existing.id });
-      } else {
-        const created = await prisma.branch.create({ data: { ...s, location: s.city } });
-        results.push({ name: s.name, status: 'created', id: created.id });
-      }
-    }
-    console.info('[Multi-Branch Enhancement] Seed sample branches summary:', results);
-    res.json({ summary: results });
-  } catch (error) {
-    console.error('Seed sample branches error:', error);
-    res.status(400).json({ message: 'Error seeding sample branches' });
-  }
-});
 
 // Multi-Branch Enhancement: Branch settings update (MANAGER/ADMIN only)
 app.patch(
@@ -1010,6 +1012,20 @@ app.post(
       const user = await prisma.user.create({
         data: { email, password: hashedPassword, role: normalizedRole, branchId: parsedBranchId },
         select: { id: true, email: true, role: true, branchId: true, branch: { select: { id: true, name: true } } }
+      });
+
+      // Also create Staff record for test/enhanced staff management
+      const staffRoleMap = { 'MANAGER': 'MANAGER', 'CHEF': 'CHEF', 'STAFF': 'SERVER' };
+      const staffRole = staffRoleMap[normalizedRole] || 'SERVER';
+      
+      await prisma.staff.create({
+        data: {
+          branchId: parsedBranchId,
+          name: email.split('@')[0],
+          role: staffRole,
+          email: email,
+          active: true
+        }
       });
 
       res.status(201).json({ message: 'Staff created', user });

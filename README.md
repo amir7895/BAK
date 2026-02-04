@@ -6,7 +6,7 @@ This project implements strict branch scoping and RBAC for a multi-branch restau
 - All users operate inside ONE active branch context.
 - ADMIN can switch `activeBranchId`; non-admins are locked to `user.branchId`.
 - No endpoint returns mixed-branch data.
-- Branch selector visible ONLY to ADMIN in the UI.
+- Branch selector: ADMIN in navbar, CUSTOMER in cart/feedback/reservation pages.
 
 ## Admin Endpoints
 - POST /api/admin/staff
@@ -25,7 +25,7 @@ This project implements strict branch scoping and RBAC for a multi-branch restau
   - Sets `activeBranchId` for ADMIN users; non-admins cannot switch.
 
 ## Frontend UX
-- Branch selector appears only for ADMIN.
+- Branch selector: ADMIN in navbar (top right), CUSTOMER in Cart/Feedback/Reservation pages.
 - Staff management: single "Add Staff" modal; optimistic append to table.
 - Inventory: ADMIN + MANAGER only; branch-scoped.
 - Route protection via `ProtectedRoute`.

@@ -1,7 +1,6 @@
 // This is your Prisma schema file
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 generator client {
@@ -75,10 +74,10 @@ model MenuItem {
   category      String
   branch        Branch      @relation(fields: [branchId], references: [id])
   branchId      Int
-  orderItems    OrderItem[]
-  inventoryItem InventoryItem?
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
+  orderItems      OrderItem[]
+  inventoryItems  InventoryItem[]
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
   // SAFE TEST ONLY / Multi-Branch Enhancement back-relations
   testBranchPrices    BranchPrice[]    // SAFE TEST ONLY
   testBranchInventory BranchInventory[] // SAFE TEST ONLY
@@ -87,13 +86,15 @@ model MenuItem {
 model InventoryItem {
   id          Int      @id @default(autoincrement())
   menuItem    MenuItem @relation(fields: [menuItemId], references: [id])
-  menuItemId  Int      @unique
+  menuItemId  Int
   quantity    Int
   minQuantity Int      @default(10)
   branch      Branch   @relation(fields: [branchId], references: [id])
   branchId    Int
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  @@unique([menuItemId, branchId])
 }
 
 model Order {
